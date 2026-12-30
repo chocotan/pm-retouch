@@ -35,3 +35,9 @@ python nasolabial_folds/scripts/benchmark.py \
 # 2. 查看公开数据集获取指引与目录校验
 python nasolabial_folds/scripts/download_datasets.py --list
 ```
+
+## 开源协议
+
+- **源代码与脚本**：基于 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源发布。
+- **内置 3D 资产**：[`nasolabial_folds/assets/portrait.glb`](nasolabial_folds/assets/portrait.glb) 采用 CC0-1.0 公共领域贡献授权。
+- **外部公开数据集**：FFHQ、CelebAMask-HQ、LaPa、EasyPortrait、PPR10K 等第三方数据集需遵循各自上游授权协议与发布方使用条款。
