@@ -29,11 +29,18 @@ from nasolabial_folds.src import blender_transfer, observer
 
 def _build_inference_editable(face: observer.Face) -> np.ndarray:
     """Build clean visible-skin mask per side excluding brows/eyes/nose/lips/orbital/midline."""
-    lm_org = cv2.warpAffine((face.labels >= 2).astype(np.uint8), face.native_to_roi.astype(np.float32),
-                            (256, 256), flags=cv2.INTER_NEAREST, borderValue=0) > 0
-    lm_guard = cv2.dilate(lm_org.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
-    skin_hull = cv2.warpAffine((face.labels == 1).astype(np.uint8), face.native_to_roi.astype(np.float32),
-                               (256, 256), flags=cv2.INTER_NEAREST, borderValue=0) > 0
+    lbl_roi = cv2.warpAffine(face.labels, face.native_to_roi.astype(np.float32),
+                             (256, 256), flags=cv2.INTER_NEAREST, borderValue=0)
+    non_nose_org = (lbl_roi >= 2) & (lbl_roi != 6)
+    non_nose_guard = cv2.dilate(non_nose_org.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    nose_core = cv2.erode(
+        (lbl_roi == 6).astype(np.uint8),
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)),
+        borderType=cv2.BORDER_CONSTANT,
+        borderValue=0,
+    ) > 0
+    lm_guard = non_nose_guard | nose_core
+    skin_hull = (lbl_roi == 1) | ((lbl_roi == 6) & ~nose_core)
     yy, xx = np.indices((256, 256))
     nose_mid, mouth_mid = face.anchors_xy.mean(axis=0)
     mid_x = np.interp(yy, [nose_mid[1], mouth_mid[1]], [nose_mid[0], mouth_mid[0]])
