@@ -96,13 +96,15 @@ class PortraitFoldDataset(Dataset):
                 raise observer.ObservationError('U10:missing_lapa_anno')
             points = np.loadtxt(rec['landmarks'], skiprows=1)
             return observer.observe_annotated(rgb, points, labels, face_id=face_id)
-        if kind == 'lm194':
+        if kind in ('lm194', 'mp478'):
             lm_path = Path(rec['landmarks'])
             if lm_path.suffix == '.npy':
                 pts = np.load(lm_path).astype(np.float32)
             else:
                 pts = np.asarray(json.loads(lm_path.read_text(encoding='utf-8')), dtype=np.float32)
-            return observer.observe_lm194(rgb, pts, face_id=face_id)
+            if kind == 'lm194':
+                return observer.observe_lm194(rgb, pts, face_id=face_id)
+            return observer.observe_mp478(rgb, pts, face_id=face_id)
         raise observer.ObservationError(f'U10:unsupported_landmark_type:{kind}')
 
     def _load_one(self, idx: int, rng: np.random.Generator) -> dict:

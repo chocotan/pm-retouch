@@ -2,11 +2,12 @@
 """Standalone ONNX inference CLI for PM-Fold/Base/2 on a portrait image.
 
 Supports:
+  - Zero manual landmarks (auto-runs MediaPipe 478-pt detector when `--landmarks` is omitted)
   - LaPa-106 `.txt` landmarks (+ optional 11-class `.png` label mask)
-  - 194-point `.json` / `.npy` landmarks
+  - MediaPipe 468/478-pt `.json` / `.npy` landmarks
+  - Custom 194-pt `.json` / `.npy` landmarks
 
-Outputs `retouched_roi.png`, `compare.jpg`, and `diff_x8.jpg` in `--out-dir`,
-plus warps the clean ROI correction back onto the full original image (`retouched_full.png`).
+Outputs `retouched_roi.png`, `compare.jpg`, and feathered full-resolution `retouched_full.png`.
 """
 from __future__ import annotations
 
@@ -50,7 +51,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--model', default=str(PKG_ROOT / 'nasolabial_folds/weights/pm_fold_base_2.onnx'))
     parser.add_argument('--image', required=True)
-    parser.add_argument('--landmarks', required=True, help='LaPa 106-pt .txt or 194-pt .json/.npy')
+    parser.add_argument('--landmarks', default=None, help='Optional landmarks (.txt LaPa-106, .json/.npy 194-pt or 478-pt); omits for MediaPipe auto-detect')
+    parser.add_argument('--task-model', default=None, help='Optional path to MediaPipe face_landmarker.task when --landmarks is omitted')
     parser.add_argument('--labels', default=None, help='Optional LaPa 11-class uint8 .png mask')
     parser.add_argument('--strength', type=float, default=1.0, help='Slider strength [0.0, 1.0]')
     parser.add_argument('--out-dir', default='./outputs')
@@ -62,23 +64,31 @@ def main() -> None:
         raise SystemExit(f'Failed to read image: {args.image}')
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
-    lm_p = Path(args.landmarks)
-    if args.labels:
-        labels = cv2.imread(args.labels, cv2.IMREAD_UNCHANGED)
-        pts = np.loadtxt(lm_p, skiprows=1)
-        face = observer.observe_annotated(rgb, pts, labels, face_id=Path(args.image).stem)
-    elif lm_p.suffix == '.txt':
-        pts = np.loadtxt(lm_p, skiprows=1)
-        labels = np.zeros(rgb.shape[:2], dtype=np.uint8)
-        face_hull = cv2.convexHull(np.rint(pts[:33]).astype(np.int32))
-        cv2.fillConvexPoly(labels, face_hull, 1)
-        for cls_id, s_slice in ((2, slice(33, 42)), (3, slice(42, 51)), (4, slice(66, 74)),
-                                (5, slice(75, 83)), (6, slice(51, 66)), (7, slice(84, 104))):
-            cv2.fillConvexPoly(labels, cv2.convexHull(np.rint(pts[s_slice]).astype(np.int32)), cls_id)
-        face = observer.observe_annotated(rgb, pts, labels, face_id=Path(args.image).stem)
+    if args.landmarks is None:
+        from nasolabial_folds.scripts.extract_landmarks import detect_mp478
+        pts = detect_mp478(rgb, task_model=args.task_model)
+        face = observer.observe_mp478(rgb, pts, face_id=Path(args.image).stem)
     else:
-        pts = np.load(lm_p) if lm_p.suffix == '.npy' else np.asarray(json.loads(lm_p.read_text()), dtype=np.float32)
-        face = observer.observe_lm194(rgb, pts, face_id=Path(args.image).stem)
+        lm_p = Path(args.landmarks)
+        if args.labels:
+            labels = cv2.imread(args.labels, cv2.IMREAD_UNCHANGED)
+            pts = np.loadtxt(lm_p, skiprows=1)
+            face = observer.observe_annotated(rgb, pts, labels, face_id=Path(args.image).stem)
+        elif lm_p.suffix == '.txt':
+            pts = np.loadtxt(lm_p, skiprows=1)
+            labels = np.zeros(rgb.shape[:2], dtype=np.uint8)
+            face_hull = cv2.convexHull(np.rint(pts[:33]).astype(np.int32))
+            cv2.fillConvexPoly(labels, face_hull, 1)
+            for cls_id, s_slice in ((2, slice(33, 42)), (3, slice(42, 51)), (4, slice(66, 74)),
+                                    (5, slice(75, 83)), (6, slice(51, 66)), (7, slice(84, 104))):
+                cv2.fillConvexPoly(labels, cv2.convexHull(np.rint(pts[s_slice]).astype(np.int32)), cls_id)
+            face = observer.observe_annotated(rgb, pts, labels, face_id=Path(args.image).stem)
+        else:
+            pts = np.load(lm_p) if lm_p.suffix == '.npy' else np.asarray(json.loads(lm_p.read_text()), dtype=np.float32)
+            if pts.shape[0] in (468, 478):
+                face = observer.observe_mp478(rgb, pts, face_id=Path(args.image).stem)
+            else:
+                face = observer.observe_lm194(rgb, pts, face_id=Path(args.image).stem)
 
     ed = _build_inference_editable(face)
     so = ort.SessionOptions()

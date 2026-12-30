@@ -311,3 +311,137 @@ def observe_lm194(rgb: np.ndarray, lm194: np.ndarray, *, face_id: str) -> Face:
         cues=tuple(cues), native_to_roi=forward, roi_to_native=inverse,
         native_anchors_xy=native, landmarks_xy=lm106, labels=labels,
     )
+
+
+_MP_OVAL = np.array([
+    10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288,
+    397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136,
+    172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109,
+], dtype=np.int64)
+_MP_JAW_L = np.array([234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152], dtype=np.int64)
+_MP_JAW_R = np.array([152, 377, 400, 378, 379, 365, 397, 288, 361, 323, 454], dtype=np.int64)
+_MP_BROW_L = np.array([70, 63, 105, 66, 107, 55, 65, 52, 53, 46], dtype=np.int64)
+_MP_BROW_R = np.array([300, 293, 334, 296, 336, 285, 295, 282, 283, 276], dtype=np.int64)
+_MP_EYE_L = np.array([33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7], dtype=np.int64)
+_MP_EYE_R = np.array([362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390, 373, 374, 380, 381, 382], dtype=np.int64)
+_MP_NOSE = np.array([168, 6, 197, 5, 4, 1, 2, 98, 64, 49, 129, 209, 437, 358, 279, 294, 327], dtype=np.int64)
+_MP_LIPS = np.array([61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146], dtype=np.int64)
+
+
+def observe_mp478(rgb: np.ndarray, mp_pts: np.ndarray, *, face_id: str) -> Face:
+    """Observe a portrait using open-source MediaPipe 468 or 478 facial landmarks."""
+    rgb = np.asarray(rgb)
+    points = np.asarray(mp_pts, dtype=np.float64)
+    if (not face_id or rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3
+            or min(rgb.shape[:2]) < 64 or points.ndim != 2 or points.shape[0] not in (468, 478)
+            or points.shape[1] != 2 or not np.isfinite(points).all()):
+        raise ObservationError('U10:invalid_mp478_contract')
+    h, w = rgb.shape[:2]
+    if (points < -0.1 * max(w, h)).any() or (points[:, 0] > 1.1 * w).any() or (points[:, 1] > 1.1 * h).any():
+        raise ObservationError('U02:landmarks_out_of_frame')
+
+    eye_l = points[468] if points.shape[0] >= 478 else points[[33, 133, 159, 145]].mean(axis=0)
+    eye_r = points[473] if points.shape[0] >= 478 else points[[362, 263, 386, 374]].mean(axis=0)
+    axis = eye_r - eye_l
+    eye_gap = float(np.linalg.norm(axis))
+    if eye_gap < 12.0 or axis[0] < 0.70 * eye_gap:
+        raise ObservationError('U02:eye_orientation')
+    ux, uy = axis / eye_gap
+    axes = np.array([[ux, uy], [-uy, ux]], dtype=np.float64)
+    aligned = points @ axes.T
+
+    width = float(np.ptp(aligned[_MP_OVAL, 0]))
+    if width < 64.0 or not 0.12 * width < eye_gap < 0.70 * width:
+        raise ObservationError('U02:face_scale')
+    ala_l, ala_r = aligned[98], aligned[327]
+    mouth_l, mouth_r = aligned[61], aligned[291]
+    eye_mid_y = 0.5 * (float((eye_l @ axes.T)[1]) + float((eye_r @ axes.T)[1]))
+    if (aligned[234, 0] >= aligned[454, 0] or ala_l[0] >= ala_r[0] or mouth_l[0] >= mouth_r[0]
+            or not (eye_mid_y < aligned[1, 1] < aligned[14, 1] < aligned[152, 1])):
+        raise ObservationError('U02:landmark_order')
+
+    anchors = np.array([[ala_l, mouth_l], [ala_r, mouth_r]], dtype=np.float64)
+    anchors[:, :, 0] += width * np.array([[-0.025, -0.04], [0.025, 0.04]])
+    anchors[:, 1, 1] += 0.015 * width
+    center = anchors.mean(axis=(0, 1))
+    span = max(0.78 * width, 2.0 * float(np.abs(anchors - center).max()) + 0.18 * width)
+    scale = float(span / _SIZE)
+    forward = np.column_stack((axes / scale, (_SIZE - 1) / 2.0 - center / scale))
+    native = anchors @ axes
+    roi_anchors = native @ forward[:, :2].T + forward[:, 2]
+
+    labels = np.zeros((h, w), dtype=np.uint8)
+    cv2.fillConvexPoly(labels, cv2.convexHull(np.rint(points[_MP_OVAL]).astype(np.int32)), 1)
+    for cls_id, idx_arr in (
+        (2, _MP_BROW_L),
+        (3, _MP_BROW_R),
+        (4, _MP_EYE_L),
+        (5, _MP_EYE_R),
+        (6, _MP_NOSE),
+        (7, _MP_LIPS),
+    ):
+        cv2.fillConvexPoly(labels, cv2.convexHull(np.rint(points[idx_arr]).astype(np.int32)), cls_id)
+
+    inverse = cv2.invertAffineTransform(forward)
+    marks = points @ forward[:, :2].T + forward[:, 2]
+    crop, hidden, guarded, x, y = _sample(rgb, labels, inverse, None)
+    nose_m, mouth_m = roi_anchors.mean(axis=0)
+    if mouth_m[1] <= nose_m[1]:
+        raise ObservationError('U02:inverted_axis')
+    mid = np.interp(y, [nose_m[1], mouth_m[1]], [nose_m[0], mouth_m[0]])
+    own = np.stack([x < mid, x >= mid])
+    protect = own & (guarded | (np.abs(x - mid) < 2)) & ~hidden
+    ignore = own & hidden
+
+    scores, reasons = [], []
+    for side in range(2):
+        visible = own[side] & ~(protect[side] | ignore[side])
+        ala = marks[98] if side == 0 else marks[327]
+        a, b = roi_anchors[side]
+        if b[1] - a[1] < 0.025 * width / scale or float(np.linalg.norm(b - a)) * scale < 14.0:
+            score, reason = 0.0, 'U02:short_or_inverted_profile'
+        else:
+            direction = 2 * side - 1
+            jaw = marks[_MP_JAW_L if side == 0 else _MP_JAW_R]
+            clearance = (jaw[:, 0] - ala[0]) * direction
+            band = np.abs(jaw[:, 1] - ala[1]) < 0.10 * width / scale
+            if not band.any() or float(clearance[band].max()) < 0.085 * width / scale:
+                score, reason = 0.0, 'U04:far_side_contour'
+            else:
+                line = np.linspace(a, b, 21)[2:-2]
+                xs = line[:, :1] + direction * (width / scale) * np.linspace(0.0, 0.045, 7)
+                ys = np.broadcast_to(line[:, 1:], xs.shape)
+                observed = cv2.remap(visible.astype(np.uint8), xs.astype(np.float32), ys.astype(np.float32),
+                                     cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+                score = float((observed.sum(axis=1) >= 5).mean())
+                reason = '' if score >= 0.75 else 'U04:insufficient_skin_clearance'
+        if reason:
+            ignore[side] |= visible
+        scores.append(score)
+        reasons.append(reason)
+
+    eye_cx = 0.5 * (float((eye_l @ forward[:, :2].T + forward[:, 2])[0])
+                    + float((eye_r @ forward[:, :2].T + forward[:, 2])[0]))
+    cues = []
+    if abs(marks[1, 0] - eye_cx) * scale > 0.10 * width:
+        cues.append('oblique')
+    if any(r.startswith('U04:') for r in reasons):
+        cues.append('occlusion')
+
+    lm106 = np.zeros((106, 2), dtype=np.float32)
+    lm106[54] = points[1]
+    lm106[57] = points[98]
+    lm106[63] = points[327]
+    lm106[74] = eye_l
+    lm106[83] = eye_r
+    lm106[84] = points[61]
+    lm106[90] = points[291]
+    lm106[98] = points[14]
+
+    return Face(
+        face_id=face_id, rgb=crop, anchors_xy=roi_anchors.astype(np.float32),
+        side_mask=own, protect=protect, ignore=ignore, native_face_width=width,
+        native_px_per_roi_px=scale, confidence=tuple(scores), reasons=tuple(reasons),
+        cues=tuple(cues), native_to_roi=forward, roi_to_native=inverse,
+        native_anchors_xy=native, landmarks_xy=lm106, labels=labels,
+    )

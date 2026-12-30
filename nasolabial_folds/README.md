@@ -59,13 +59,33 @@ python nasolabial_folds/scripts/download_datasets.py --dataset ppr10k --data-dir
 python nasolabial_folds/scripts/download_datasets.py --verify --data-dir ./data
 ```
 
-### 2. 构建去重且严格隔离训练/验证集的索引清单
+### 2. 准备关键点标注（支持 3 种方式）与构建训练清单
+
+模型只依赖双眼中心、鼻翼/鼻尖、嘴角/唇中与面部轮廓，支持以下 **3 种**关键点接入方式：
+
+1. **方式 A：直接使用 LaPa 官方 106 点 + 语义标签（免提点，开箱即用）**
+   LaPa 官方压缩包自带 `landmarks/*.txt`（106 点）和 `labels/*.png`（11 类语义），无需额外提点。
+2. **方式 B：使用开源 MediaPipe 一键提取 478 点（推荐用于 FFHQ / PPR10K 等无标注高清图）**
+   ```bash
+   pip install -e ".[landmarks]"
+   python nasolabial_folds/scripts/extract_landmarks.py \
+     --images-dir ./data/ffhq/images1024x1024 \
+     --out-dir ./data/ffhq/mp478
+   ```
+   脚本会自动调用 Google MediaPipe `FaceLandmarker`（首次运行自动拉取 Apache-2.0 官方模型 `face_landmarker.task`），为每张图保存同名 `<文件名>.npy`（`float32`，形状 `(478, 2)`，原图像素坐标）。
+3. **方式 C：接入自备 194 点关键点（`.npy` 或 `.json`）**
+   - **文件格式**：与图片同名放置在标注目录，支持 `<文件名>.npy`（`float32`，形状 `(194, 2)`）或 `<文件名>.json`（二维列表 `[[x, y], ...]`，原图像素坐标）。
+   - **194 点索引规范**：`0..8` 左眉（图像左侧）、`9..17` 右眉（图像右侧）、`18..25` 左眼轮廓（`26..35` 瞳孔/虹膜）、`36..43` 右眼轮廓（`44..53` 瞳孔/虹膜）、`54..72` 鼻部（`57` 鼻尖、`63` 左鼻翼、`70` 右鼻翼）、`73..94` 嘴部（`73` 左嘴角、`83` 右嘴角、`98` 唇中）、`109..141` 下颌轮廓（`125` 下巴）、`142..163` 额头发际线上沿。
+
+生成去重且按人物/拍摄组严格隔离 `train` / `val` 的索引清单：
 ```bash
 python nasolabial_folds/scripts/prepare_index.py \
   --lapa-dir ./data/lapa/LaPa \
+  --mp478-images ./data/ffhq/images1024x1024 \
+  --mp478-annos ./data/ffhq/mp478 \
   --out ./data/manifest.jsonl
 ```
-*（如已为 FFHQ / PPR10K 准备好 194 点关键点 `.npy`/`.json`，可附加 `--lm194-images <图片目录> --lm194-annos <标注目录>` 联合构建清单。）*
+*（也可传 `--lm194-images <图片目录> --lm194-annos <194点目录>` 接入 194 点高清集。）*
 
 ### 3. 使用 Blender 5.3+ Cycles 渲染 3D 光照比率库
 使用仓库内附带的 CC0 3D 人头雕塑 `nasolabial_folds/assets/portrait.glb`（需本机已安装 Blender 5.3+）：
@@ -100,7 +120,13 @@ python nasolabial_folds/src/train.py \
 python nasolabial_folds/scripts/benchmark.py \
   --model nasolabial_folds/weights/pm_fold_base_2.onnx
 
-# 对单张人像执行推理（输出 retouched_roi.png、compare.jpg 与羽化回贴后的 retouched_full.png）
+# 对单张人像执行推理（不传 --landmarks 时自动调用 MediaPipe 提取 478 点，也可传入 106/194/478 点文件）
+python nasolabial_folds/scripts/infer.py \
+  --model nasolabial_folds/weights/pm_fold_base_2.onnx \
+  --image ./photo.jpg \
+  --strength 1.0 --out-dir ./outputs
+
+# 若使用 LaPa 标注推理：
 python nasolabial_folds/scripts/infer.py \
   --model nasolabial_folds/weights/pm_fold_base_2.onnx \
   --image ./data/lapa/LaPa/val/images/<id>.jpg \

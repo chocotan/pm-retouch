@@ -3,7 +3,8 @@
 
 Supports:
   - LaPa (`{train,val}/{images,labels,landmarks}` with 106-pt landmarks & 11-class labels)
-  - Optional 194-pt landmark portrait folders (`--lm194-images` + `--lm194-annos`, e.g. FFHQ / PPR10K)
+  - MediaPipe 468/478-pt landmark folders (`--mp478-images` + `--mp478-annos`, e.g. FFHQ / PPR10K via `extract_landmarks.py`)
+  - Custom 194-pt landmark portrait folders (`--lm194-images` + `--lm194-annos`)
 
 Deduplicates by SHA-256 and enforces zero overlap across train/val by Flickr parent ID / shoot ID.
 """
@@ -44,6 +45,9 @@ def _group_key(dataset: str, path: Path) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--lapa-dir', default=None, help='Path to extracted LaPa root (containing train/ and val/)')
+    parser.add_argument('--mp478-images', action='append', default=[], help='Folder of portrait images paired with MediaPipe 478-pt .npy/.json landmarks')
+    parser.add_argument('--mp478-annos', action='append', default=[], help='Matching folder of <stem>.npy or <stem>.json MediaPipe 478-pt landmarks')
+    parser.add_argument('--mp478-weight', type=float, default=2.0, help='Sampling weight for MediaPipe 478-pt HD folders')
     parser.add_argument('--lm194-images', action='append', default=[], help='Extra folder of portrait images with matching 194-pt .npy/.json landmarks')
     parser.add_argument('--lm194-annos', action='append', default=[], help='Matching folder of <stem>.npy or <stem>.json 194-pt landmarks')
     parser.add_argument('--lm194-weight', type=float, default=2.0, help='Sampling weight for extra HD 194-pt folders')
@@ -99,44 +103,51 @@ def main() -> None:
                 if args.max_per_split > 0 and added >= args.max_per_split:
                     break
 
+    if len(args.mp478_images) != len(args.mp478_annos):
+        raise SystemExit('--mp478-images and --mp478-annos must be paired 1:1')
     if len(args.lm194_images) != len(args.lm194_annos):
         raise SystemExit('--lm194-images and --lm194-annos must be paired 1:1')
 
-    for idx_src, (img_dir_s, anno_dir_s) in enumerate(zip(args.lm194_images, args.lm194_annos)):
-        img_dir = Path(img_dir_s)
-        anno_dir = Path(anno_dir_s)
-        added = 0
-        for img_p in sorted(img_dir.rglob('*')):
-            if not img_p.is_file() or img_p.suffix.lower() not in IMG_EXTS:
-                continue
-            cand_npy = anno_dir / f'{img_p.stem}.npy'
-            cand_json = anno_dir / f'{img_p.stem}.json'
-            lmk_p = cand_npy if cand_npy.is_file() else (cand_json if cand_json.is_file() else None)
-            if lmk_p is None:
-                continue
-            digest = _sha256_file(img_p)
-            if digest in seen_sha:
-                continue
-            seen_sha.add(digest)
-            gk = _group_key(f'src{idx_src}', img_p)
-            split = 'val' if (int(digest[:8], 16) % 10 == 0 and gk not in train_groups) else 'train'
-            if split == 'train':
-                train_groups.add(gk)
-            records.append({
-                'id': f'lm194:{img_p.stem}',
-                'dataset': f'lm194_{idx_src}',
-                'split': split,
-                'group_id': gk,
-                'sha256': digest,
-                'landmark_type': 'lm194',
-                'image': str(img_p.resolve()),
-                'label': None,
-                'landmarks': str(lmk_p.resolve()),
-                'weight': float(args.lm194_weight),
-            })
-            added += 1
-            if args.max_per_split > 0 and added >= args.max_per_split:
-                break
+    extra_sources = [
+        ('mp478', float(args.mp478_weight), args.mp478_images, args.mp478_annos),
+        ('lm194', float(args.lm194_weight), args.lm194_images, args.lm194_annos),
+    ]
+    for kind, src_weight, img_dirs, anno_dirs in extra_sources:
+        for idx_src, (img_dir_s, anno_dir_s) in enumerate(zip(img_dirs, anno_dirs)):
+            img_dir = Path(img_dir_s)
+            anno_dir = Path(anno_dir_s)
+            added = 0
+            for img_p in sorted(img_dir.rglob('*')):
+                if not img_p.is_file() or img_p.suffix.lower() not in IMG_EXTS:
+                    continue
+                cand_npy = anno_dir / f'{img_p.stem}.npy'
+                cand_json = anno_dir / f'{img_p.stem}.json'
+                lmk_p = cand_npy if cand_npy.is_file() else (cand_json if cand_json.is_file() else None)
+                if lmk_p is None:
+                    continue
+                digest = _sha256_file(img_p)
+                if digest in seen_sha:
+                    continue
+                seen_sha.add(digest)
+                gk = _group_key(f'{kind}_{idx_src}', img_p)
+                split = 'val' if (int(digest[:8], 16) % 10 == 0 and gk not in train_groups) else 'train'
+                if split == 'train':
+                    train_groups.add(gk)
+                records.append({
+                    'id': f'{kind}:{img_p.stem}',
+                    'dataset': f'{kind}_{idx_src}',
+                    'split': split,
+                    'group_id': gk,
+                    'sha256': digest,
+                    'landmark_type': kind,
+                    'image': str(img_p.resolve()),
+                    'label': None,
+                    'landmarks': str(lmk_p.resolve()),
+                    'weight': src_weight,
+                })
+                added += 1
+                if args.max_per_split > 0 and added >= args.max_per_split:
+                    break
 
     with out_path.open('w', encoding='utf-8') as f:
         for rec in records:
