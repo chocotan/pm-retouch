@@ -1,16 +1,19 @@
 [project]
 name = "pm-retouch"
-version = "0.1.0"
-description = "Autonomous portrait retouching models and Blender Cycles 3D training pipelines"
+version = "0.2.0"
+description = "Autonomous portrait retouching & spatial color matching models with end-to-end training pipelines"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "GPL-3.0-only" }
 dependencies = [
     "numpy>=1.24",
     "opencv-python>=4.8",
+    "pillow>=10.0",
     "torch>=2.2",
+    "torchvision>=0.17",
     "onnx>=1.15",
     "onnxruntime>=1.17",
+    "huggingface_hub>=0.24",
     "requests>=2.31",
     "tqdm>=4.66",
 ]
@@ -19,4 +22,4 @@ dependencies = [
 landmarks = ["mediapipe>=0.10.14"]
 
 [tool.setuptools.packages.find]
-include = ["nasolabial_folds*"]
+include = ["nasolabial_folds*", "ai_color_match*"]
