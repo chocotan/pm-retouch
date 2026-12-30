@@ -1,0 +1,25 @@
+{
+  "model_id": "pm_fold_base_2",
+  "arch_version": "PM-Fold/Base/2",
+  "contract_version": "PM-Fold/1",
+  "onnx_file": "pm_fold_base_2.onnx",
+  "onnx_bytes": 11754454,
+  "onnx_sha256": "4ccf0be23b58354b57cb79436443c932fc9b52c03607bfea6095275f04606b52",
+  "params": 2928856,
+  "erf_count": 0,
+  "bn_count": 0,
+  "cpu_6t_p50_ms": 12.933,
+  "cpu_6t_p95_ms": 17.961,
+  "invariants": {
+    "flat_dc_max_u8": 0.0,
+    "flat_dc_by_tone": {
+      "deep": 0.0,
+      "tan": 0.0,
+      "warm": 0.0,
+      "mid": 0.0,
+      "fair": 0.0
+    },
+    "zero_slider_max_abs": 0.0,
+    "zero_mask_max_abs": 0.0
+  }
+}
