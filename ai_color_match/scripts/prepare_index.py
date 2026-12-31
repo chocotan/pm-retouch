@@ -112,7 +112,8 @@ def main() -> None:
                 if not (cp.is_file() and rp.is_file() and gp.is_file()):
                     continue
                 c_sha = _sha256_file(cp)
-                if c_sha in forbidden_shas or _sha256_file(rp) in forbidden_shas:
+                r_sha = _sha256_file(rp)
+                if c_sha in forbidden_shas or r_sha in forbidden_shas:
                     continue
                 if forbidden_dhashes and _is_near_dhash(_dhash64(cp), forbidden_dhashes, max_dist=3):
                     continue
@@ -121,6 +122,8 @@ def main() -> None:
                     "reference": os.path.relpath(rp.resolve(), base_dir),
                     "gt": os.path.relpath(gp.resolve(), base_dir),
                     "content_sha256": c_sha,
+                    "reference_sha256": r_sha,
+                    "gt_sha256": _sha256_file(gp),
                 })
 
             groups = sorted(by_content.keys())

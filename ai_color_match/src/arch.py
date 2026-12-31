@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SpatialColorMatchNet: <=15 MB FP32, Erf=0, BN=0, IN=0, GN=0, <25 ms 6T CPU.
+"""SpatialColorMatchNet/v5 (MobileNetV3-Large): <=25 MB FP32, Erf=0, BN=0, IN=0, GN=0, <25 ms 6T CPU.
 
 Contract (`ai-color-match-v1`):
   - Inputs:
@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import time
 from typing import Any
@@ -60,21 +61,22 @@ def sha256_file(path: Path) -> str:
 
 @dataclass(frozen=True)
 class SpatialColorMatchConfig:
-    """Compact <=15 MB FP32 configuration."""
+    """Compact <=25 MB FP32 configuration (`v5`: MobileNetV3-Large + 48 basis LUTs + 111D Oklab)."""
 
+    backbone: str = "mobilenet_v3_large"
     lut_size: int = LUT_SIZE
-    num_basis_luts: int = 24
+    num_basis_luts: int = 48
     grid_d: int = GRID_D
     grid_h: int = GRID_H
     grid_w: int = GRID_W
     style_dim: int = 256
+    global_hidden: int = 96
     spatial_dim: int = 96
     attn_dim: int = 96
-    petal_kd_dim: int = 1024
     num_sem_classes: int = 4  # [skin, person_hair, sky_water, foliage_bg]
     max_delta_lut: float = 0.45
-    max_dw: float = 0.35
-    max_db: float = 0.25
+    max_dw: float = 0.25
+    max_db: float = 0.18
 
 
 def srgb_to_linear_torch(x: torch.Tensor) -> torch.Tensor:
@@ -103,7 +105,8 @@ def srgb_to_oklab_torch(rgb: torch.Tensor) -> torch.Tensor:
     return torch.cat([L, a, bv], dim=1)
 
 
-def _oklab_to_srgb_torch(oklab: torch.Tensor) -> torch.Tensor:
+def oklab_to_srgb_torch(oklab: torch.Tensor) -> torch.Tensor:
+    """Oklab [B, 3, H, W] -> display sRGB [0, 1]."""
     L, a, b = oklab[:, 0:1], oklab[:, 1:2], oklab[:, 2:3]
     l_ = L + 0.3963377774 * a + 0.2158037573 * b
     m_ = L - 0.1055613458 * a - 0.0638541728 * b
@@ -138,7 +141,6 @@ def apply_color_match_controls(
     s_l, s_a, s_b = src_ok[:, 0:1], src_ok[:, 1:2], src_ok[:, 2:3]
     t_l, t_a, t_b = tgt_ok[:, 0:1], tgt_ok[:, 1:2], tgt_ok[:, 2:3]
 
-    # Soft physiological skin probability from YCbCr-like Oklab hue cone [0.18, 1.05] rad & moderate chroma
     hue = torch.atan2(s_b, s_a)
     chroma = torch.sqrt(s_a * s_a + s_b * s_b + 1e-8)
     in_cone = ((hue >= 0.15) & (hue <= 1.15) & (chroma >= 0.02) & (chroma <= 0.16) & (s_l >= 0.25) & (s_l <= 0.92)).float()
@@ -147,7 +149,7 @@ def apply_color_match_controls(
     out_l = (s_l + (t_l - s_l) * t_w).clamp(0.0, 1.0)
     out_a = s_a + (t_a - s_a) * c_w * sp_damp
     out_b = s_b + (t_b - s_b) * c_w * sp_damp
-    return _oklab_to_srgb_torch(torch.cat([out_l, out_a, out_b], dim=1))
+    return oklab_to_srgb_torch(torch.cat([out_l, out_a, out_b], dim=1))
 
 
 def _conv_bn_relu(ci: int, co: int, k: int = 3, s: int = 1, g: int = 1) -> nn.Sequential:
@@ -259,6 +261,13 @@ def sample_bilateral_grid_torch(grid: torch.Tensor, srgb_guide: torch.Tensor) ->
     return sampled.squeeze(2)
 
 
+def render_lut_only(source_rgb: torch.Tensor, delta_lut: torch.Tensor) -> torch.Tensor:
+    """Apply only the global 17³ residual 3D LUT (used for direct LUT supervision)."""
+    id_lut = build_identity_lut(delta_lut.shape[1]).to(device=delta_lut.device, dtype=delta_lut.dtype)
+    lut_table = (id_lut + delta_lut).clamp(0.0, 1.0)
+    return sample_lut_3d_tetra_torch(lut_table, source_rgb)
+
+
 def render_spatial_color_match(
     source_rgb: torch.Tensor,
     delta_lut: torch.Tensor,
@@ -277,13 +286,16 @@ def render_spatial_color_match(
 
 
 class OklabSoftHistogram(nn.Module):
-    """Differentiable Oklab piecewise-linear triangular histogram + 4-region semantic color anchors."""
+    """Differentiable Oklab 111D feature: 1D soft hists + luma-zone anchors + 12 2D hue sectors + 4 semantic anchors."""
 
     def __init__(self, bins: int = 12) -> None:
         super().__init__()
         self.bins = int(bins)
         self.register_buffer("c_l", torch.linspace(0.05, 0.95, bins, dtype=torch.float32), persistent=False)
         self.register_buffer("c_ab", torch.linspace(-0.30, 0.30, bins, dtype=torch.float32), persistent=False)
+        angles = [2.0 * math.pi * k / 12.0 for k in range(12)]
+        axes = torch.tensor([[math.cos(t), math.sin(t)] for t in angles], dtype=torch.float32)
+        self.register_buffer("hue_axes", axes, persistent=False)
         self.w_l = float(0.90 / max(1, bins - 1))
         self.w_ab = float(0.60 / max(1, bins - 1))
 
@@ -304,9 +316,26 @@ class OklabSoftHistogram(nn.Module):
         std_g = ((flat - mean_g.unsqueeze(-1)).square().mean(dim=2) + 1e-5).sqrt()
         y = flat[:, 0:1].clamp(0.0, 1.0)
         w_dark = (1.0 - y) * (1.0 - y)
+        w_mid = (4.0 * y * (1.0 - y)).clamp(0.0, 1.0)
         w_light = y * y
         mean_dark = (flat * w_dark).mean(dim=2) / w_dark.mean(dim=2).clamp_min(1e-3)
+        mean_mid = (flat * w_mid).mean(dim=2) / w_mid.mean(dim=2).clamp_min(1e-3)
         mean_light = (flat * w_light).mean(dim=2) / w_light.mean(dim=2).clamp_min(1e-3)
+
+        # 12 Joint 2D Oklab hue sectors (12 + 36 = 48D)
+        a_ch, b_ch = flat[:, 1:2], flat[:, 2:3]
+        chroma = torch.sqrt(a_ch * a_ch + b_ch * b_ch + 1e-6)
+        ua = a_ch / chroma
+        ub = b_ch / chroma
+        axes = self.hue_axes.to(device=flat.device, dtype=flat.dtype)
+        dots = ua * axes[:, 0].view(1, 12, 1) + ub * axes[:, 1].view(1, 12, 1)
+        c_gate = (chroma / 0.03).clamp(0.0, 1.0)
+        w_sec = ((dots - 0.5) * 2.0).clamp(0.0, 1.0) * c_gate
+        sec_mass = w_sec.mean(dim=2)
+        sec_lab = (
+            torch.bmm(w_sec, flat.transpose(1, 2))
+            / w_sec.sum(dim=2, keepdim=True).clamp_min(1e-3)
+        ).reshape(bsz, 36)
 
         ok16 = F.avg_pool2d(oklab, kernel_size=4, stride=4).flatten(2)
         sem_flat = sem_probs16.flatten(2)
@@ -314,64 +343,57 @@ class OklabSoftHistogram(nn.Module):
         reg_means = torch.bmm(sem_flat, ok16.transpose(1, 2)) / sem_mass
         reg_flat = reg_means.reshape(bsz, -1)
 
-        return torch.cat([h_l, h_a, h_b, mean_g, std_g, mean_dark, mean_light, reg_flat], dim=1)
+        return torch.cat(
+            [h_l, h_a, h_b, mean_g, std_g, mean_dark, mean_mid, mean_light, sec_mass, sec_lab, reg_flat],
+            dim=1,
+        )
 
 
 class SpatialColorMatchNet(nn.Module):
-    """Lightweight antisymmetric spatial color-matching network."""
+    """Lightweight antisymmetric spatial color-matching network (`MobileNetV3-Large` v5)."""
 
     def __init__(
         self,
         cfg: SpatialColorMatchConfig | None = None,
         *,
         pretrained: bool = True,
-        include_aux: bool = True,
     ) -> None:
         super().__init__()
         self.cfg = cfg or SpatialColorMatchConfig()
-        self.include_aux = bool(include_aux)
 
-        weights = tvm.ShuffleNet_V2_X1_0_Weights.IMAGENET1K_V1 if pretrained else None
-        backbone = tvm.shufflenet_v2_x1_0(weights=weights)
-        self.conv1 = backbone.conv1
-        self.maxpool = backbone.maxpool
-        self.stage2 = backbone.stage2
-        self.stage3 = backbone.stage3
-        self.stage4 = backbone.stage4
+        weights = tvm.MobileNet_V3_Large_Weights.IMAGENET1K_V2 if pretrained else None
+        backbone = tvm.mobilenet_v3_large(weights=weights)
+        self.stem_to_16 = backbone.features[:13]       # s16: 112ch @ 16x16
+        self.stage_16_to_32 = backbone.features[13:16]  # s32: 160ch @ 8x8
+        c16_ch = 112
+        pooled_ch = 320  # mean (160) + std (160)
 
         self.register_buffer("im_mean", torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(1, 3, 1, 1), persistent=False)
         self.register_buffer("im_std", torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(1, 3, 1, 1), persistent=False)
 
         self.sem_head = nn.Sequential(
-            _conv_bn_relu(232, 64, k=1),
+            _conv_bn_relu(c16_ch, 64, k=1),
             nn.Conv2d(64, self.cfg.num_sem_classes, kernel_size=1, bias=True),
         )
         self.hist = OklabSoftHistogram(bins=12)
-        hist_dim = 12 * 3 + 3 * 4 + 4 * 3
+        hist_dim = 12 * 3 + 3 * 5 + 12 + 36 + 4 * 3  # 111
 
         self.style_proj = nn.Sequential(
-            nn.Linear(464 + hist_dim, 320),
+            nn.Linear(pooled_ch + hist_dim, 320),
             nn.SiLU(inplace=False),
             nn.Linear(320, self.cfg.style_dim),
         )
-        if self.include_aux:
-            self.petal_proj = nn.Sequential(
-                nn.Linear(self.cfg.style_dim, 512),
-                nn.SiLU(inplace=False),
-                nn.Linear(512, self.cfg.petal_kd_dim),
-            )
-        else:
-            self.petal_proj = None
 
-        self.global_proj = nn.Linear(self.cfg.style_dim, 64, bias=False)
+        gh = self.cfg.global_hidden
+        self.global_proj = nn.Linear(self.cfg.style_dim, gh, bias=False)
         self.global_delta_mlp = nn.Sequential(
             nn.Linear(self.cfg.style_dim * 3, 128),
             nn.SiLU(inplace=False),
-            nn.Linear(128, 64, bias=False),
+            nn.Linear(128, gh, bias=False),
         )
         nn.init.normal_(self.global_delta_mlp[-1].weight, mean=0.0, std=1e-3)
 
-        self.lut_coeff = nn.Linear(64, self.cfg.num_basis_luts, bias=False)
+        self.lut_coeff = nn.Linear(gh, self.cfg.num_basis_luts, bias=False)
         basis = torch.zeros(
             self.cfg.num_basis_luts,
             self.cfg.lut_size,
@@ -384,7 +406,7 @@ class SpatialColorMatchNet(nn.Module):
         self.basis_luts = nn.Parameter(basis)
 
         sdim = self.cfg.spatial_dim
-        self.sp_proj = _conv_bn_relu(232 + self.cfg.num_sem_classes, sdim, k=1)
+        self.sp_proj = _conv_bn_relu(c16_ch + self.cfg.num_sem_classes + 6, sdim, k=1)
         self.q_proj = nn.Conv2d(sdim, self.cfg.attn_dim, kernel_size=1, bias=False)
         self.k_proj = nn.Conv2d(sdim, self.cfg.attn_dim, kernel_size=1, bias=False)
         self.v_proj = nn.Conv2d(sdim, sdim, kernel_size=1, bias=False)
@@ -392,7 +414,7 @@ class SpatialColorMatchNet(nn.Module):
 
         grid_ch = self.cfg.grid_d * 12
         self.grid_head = nn.Sequential(
-            nn.Conv2d(sdim + 64, 128, kernel_size=3, padding=1, bias=False),
+            nn.Conv2d(sdim + gh, 128, kernel_size=3, padding=1, bias=False),
             nn.ReLU(inplace=False),
             nn.Conv2d(128, 128, kernel_size=1, bias=False),
             nn.ReLU(inplace=False),
@@ -400,20 +422,27 @@ class SpatialColorMatchNet(nn.Module):
         )
         nn.init.normal_(self.grid_head[-1].weight, mean=0.0, std=1e-3)
 
+    def backbone_parameters(self) -> list[nn.Parameter]:
+        """Return MobileNetV3-Large backbone parameters for differential LR scheduling."""
+        return list(self.stem_to_16.parameters()) + list(self.stage_16_to_32.parameters())
+
     def _encode_one(self, rgb: torch.Tensor) -> dict[str, torch.Tensor]:
         norm_rgb = (rgb - self.im_mean.to(dtype=rgb.dtype)) / self.im_std.to(dtype=rgb.dtype)
-        c1 = self.conv1(norm_rgb)
-        c4 = self.maxpool(c1)
-        c8 = self.stage2(c4)
-        c16 = self.stage3(c8)
-        c32 = self.stage4(c16)
+        c16 = self.stem_to_16(norm_rgb)
+        c32 = self.stage_16_to_32(c16)
+        m32 = c32.mean(dim=(2, 3))
+        s32 = ((c32 - m32.unsqueeze(-1).unsqueeze(-1)).square().mean(dim=(2, 3)) + 1e-5).sqrt()
+        pooled32 = torch.cat([m32, s32], dim=1)
 
         sem_logits = self.sem_head(c16)
         sem_probs = F.softmax(sem_logits, dim=1)
         hist_feat = self.hist(rgb, sem_probs)
-        pooled32 = c32.mean(dim=(2, 3))
         style_code = self.style_proj(torch.cat([pooled32, hist_feat], dim=1))
-        sp_feat = self.sp_proj(torch.cat([c16, sem_probs], dim=1))
+        rgb16 = F.avg_pool2d(rgb, kernel_size=16, stride=16)
+        ok16 = srgb_to_oklab_torch(rgb16)
+        y16 = ok16[:, 0:1].clamp(0.0, 1.0)
+        tone3_16 = torch.cat([(1.0 - y16) ** 2, (4.0 * y16 * (1.0 - y16)).clamp(0.0, 1.0), y16 ** 2], dim=1)
+        sp_feat = self.sp_proj(torch.cat([c16, sem_probs, ok16, tone3_16], dim=1))
         return {
             "style": style_code,
             "sp_feat": sp_feat,
@@ -430,13 +459,26 @@ class SpatialColorMatchNet(nn.Module):
         ctx = torch.bmm(v, attn.transpose(1, 2)).reshape(bsz, -1, h, w)
         return ctx
 
-    def forward_with_aux(self, source: torch.Tensor, reference: torch.Tensor) -> dict[str, torch.Tensor]:
+    def forward_with_aux(
+        self,
+        source: torch.Tensor,
+        reference: torch.Tensor,
+        target_for_style: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         bsz = source.shape[0]
-        both = torch.cat([source, reference], dim=0)
-        enc = self._encode_one(both)
-        gs, gr = enc["style"][:bsz], enc["style"][bsz:]
-        sp_s, sp_r = enc["sp_feat"][:bsz], enc["sp_feat"][bsz:]
-        sem_s, sem_r = enc["sem_logits"][:bsz], enc["sem_logits"][bsz:]
+        if target_for_style is not None:
+            both = torch.cat([source, reference, target_for_style], dim=0)
+            enc = self._encode_one(both)
+            gs = enc["style"][:bsz]
+            gr = enc["style"][bsz : 2 * bsz]
+            gt = enc["style"][2 * bsz :]
+        else:
+            both = torch.cat([source, reference], dim=0)
+            enc = self._encode_one(both)
+            gs, gr = enc["style"][:bsz], enc["style"][bsz:]
+            gt = None
+        sp_s, sp_r = enc["sp_feat"][:bsz], enc["sp_feat"][bsz : 2 * bsz]
+        sem_s, sem_r = enc["sem_logits"][:bsz], enc["sem_logits"][bsz : 2 * bsz]
 
         q = self.global_proj(gr) - self.global_proj(gs)
         d_sr = self.global_delta_mlp(torch.cat([gs, gr, gr - gs], dim=1))
@@ -469,9 +511,8 @@ class SpatialColorMatchNet(nn.Module):
             "sem_logits_src": sem_s,
             "sem_logits_ref": sem_r,
         }
-        if self.include_aux and self.petal_proj is not None:
-            out["petal_src"] = self.petal_proj(gs)
-            out["petal_ref"] = self.petal_proj(gr)
+        if gt is not None:
+            out["style_tgt"] = gt
         return out
 
     def forward(self, source: torch.Tensor, reference: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -512,10 +553,6 @@ def _fuse_conv_bn_fp64(conv: nn.Conv2d, bn: nn.BatchNorm2d) -> nn.Conv2d:
 def fold_all_conv_bn(module: nn.Module) -> nn.Module:
     """Fold all BatchNorm2d layers cleanly into preceding Conv2d layers in FP64."""
     m = copy.deepcopy(module).eval().cpu()
-    if hasattr(m, "include_aux"):
-        m.include_aux = False
-    if hasattr(m, "petal_proj"):
-        m.petal_proj = None
 
     def _fuse_seq(seq: nn.Sequential) -> nn.Sequential:
         layers = list(seq.children())
@@ -596,8 +633,6 @@ def export_ai_color_match_onnx(
     ref_t = torch.from_numpy(ref_np)
 
     orig_cpu = copy.deepcopy(model).eval().cpu()
-    if hasattr(orig_cpu, "include_aux"):
-        orig_cpu.include_aux = False
     ref_lut, ref_grid = orig_cpu(src_t, ref_t)
     ref_lut_np, ref_grid_np = ref_lut.numpy(), ref_grid.numpy()
 

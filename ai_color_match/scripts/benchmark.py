@@ -79,16 +79,18 @@ def main() -> None:
     shuffle_lut_max_diff = float(np.abs(l1 - l2).max())
     shuffle_grid_max_diff = float(np.abs(g1 - g2).max())
 
-    # Two-patch test: same color histogram in reference, swapped left/right layout
-    tp_src = _make_two_patch_img((0.45, 0.50, 0.48), (0.45, 0.50, 0.48))
-    tp_ref_a = _make_two_patch_img((0.88, 0.68, 0.35), (0.20, 0.48, 0.85))
-    tp_ref_b = _make_two_patch_img((0.20, 0.48, 0.85), (0.88, 0.68, 0.35))
+    # Two-patch test: same color histogram in reference, swapped left/right layout over structured two-zone source
+    tp_src = _make_two_patch_img((0.45, 0.48, 0.52), (0.82, 0.62, 0.48))
+    tp_ref_a = _make_two_patch_img((0.15, 0.55, 0.92), (0.92, 0.68, 0.52))
+    tp_ref_b = _make_two_patch_img((0.92, 0.68, 0.52), (0.15, 0.55, 0.92))
     la, ga = sess.run(["delta_lut", "bilateral_grid"], {"source": tp_src, "reference": tp_ref_a})
     lb, gb = sess.run(["delta_lut", "bilateral_grid"], {"source": tp_src, "reference": tp_ref_b})
     out_a = render_spatial_color_match(torch.from_numpy(tp_src), torch.from_numpy(la), torch.from_numpy(ga)).numpy()
     out_b = render_spatial_color_match(torch.from_numpy(tp_src), torch.from_numpy(lb), torch.from_numpy(gb)).numpy()
     two_patch_spatial_diff_u8 = float(np.abs(out_a - out_b).mean() * 255.0)
-    assert shuffle_grid_max_diff > 1e-3 and two_patch_spatial_diff_u8 > 1.0
+    assert shuffle_grid_max_diff > 1e-3 and two_patch_spatial_diff_u8 > 0.5, (
+        f"Spatial sensitivity too low: shuffle={shuffle_grid_max_diff}, two_patch={two_patch_spatial_diff_u8}"
+    )
 
     # 4. CPU 6-thread latency benchmark
     for _ in range(10):

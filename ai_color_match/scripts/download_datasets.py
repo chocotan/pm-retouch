@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Dataset & teacher acquisition helper for `ai_color_match`.
+"""Dataset acquisition helper for `ai_color_match` (`v5`, Pure Adobe Lightroom pipeline).
 
 Usage:
   python ai_color_match/scripts/download_datasets.py --list
   python ai_color_match/scripts/download_datasets.py --verify --data-dir ./data
   python ai_color_match/scripts/download_datasets.py --dataset tst2k --data-dir ./data
   python ai_color_match/scripts/download_datasets.py --dataset tst100k --data-dir ./data
-  python ai_color_match/scripts/download_datasets.py --dataset petal --data-dir ./data
 """
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ import json
 import os
 from pathlib import Path
 import random
-import subprocess
 from typing import Any
 
 import numpy as np
@@ -29,11 +27,11 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 DATASETS: dict[str, dict[str, Any]] = {
     "tst100k": {
-        "name": "ToneStyle/TST100K (Lightroom-preset tone/color triplets, train source)",
+        "name": "ToneStyle/TST100K (Pure Adobe Lightroom presets & triplets, train source)",
         "local_subdir": "tst100k",
         "source_url": "https://huggingface.co/datasets/ToneStyle/TST100K",
         "layout": "triplet.json + {images/*.jpg,png}",
-        "notes": "Auto-downloadable subset via huggingface_hub (`--dataset tst100k`).",
+        "notes": "Auto-downloadable via huggingface_hub (`--dataset tst100k`; pass `--train-contents 0` for full 100K).",
     },
     "tst2k": {
         "name": "ToneStyle/TST2K (Unseen Lightroom-preset benchmark triplets)",
@@ -42,40 +40,33 @@ DATASETS: dict[str, dict[str, Any]] = {
         "layout": "<id>/{content.png, reference.png, gt.png}",
         "notes": "Auto-downloadable clean holdout benchmark (`--dataset tst2k`).",
     },
-    "petal": {
-        "name": "JiacongFang/PETAL (Photographic Style Encoder + LUT Teacher)",
-        "local_subdir": "petal",
-        "source_url": "https://github.com/jiacongfang/PETAL",
-        "layout": "repo/ (cloned from GitHub) + ckpts/{style_encoder.pt, lut_model.pt}",
-        "notes": "Clones official repo; follow PETAL README links to download `style_encoder.pt` & `lut_model.pt` into `ckpts/`.",
-    },
     "ppr10k": {
-        "name": "PPR10K (Portrait Photo Retouching 10K, HD/4K portraits)",
+        "name": "PPR10K (Portrait Photo Retouching 10K, optional portrait hard-negatives)",
         "local_subdir": "ppr10k/source",
         "source_url": "https://github.com/csjliang/PPR10K",
         "layout": "<group>_<idx>.jpg|.png",
-        "notes": "Download original unretouched portraits from the official PPR10K repository.",
+        "notes": "Optional high-resolution portraits from the official PPR10K repository.",
     },
     "ffhq": {
-        "name": "FFHQ (Flickr-Faces-HQ, 70,000 portraits)",
+        "name": "FFHQ (Flickr-Faces-HQ, 70,000 portraits, optional)",
         "local_subdir": "ffhq/images1024x1024",
         "source_url": "https://github.com/NVlabs/ffhq-dataset",
         "layout": "00000.png ~ 69999.png",
-        "notes": "Optional high-resolution portrait pool via official NVlabs downloader.",
+        "notes": "Optional portrait pool via official NVlabs downloader.",
     },
     "lapa": {
-        "name": "LaPa (22,168 portraits)",
+        "name": "LaPa (22,168 portraits, optional)",
         "local_subdir": "lapa/LaPa",
         "source_url": "https://github.com/JDAI-CV/lapa-dataset",
         "layout": "{train,val,test}/images/*.jpg",
         "notes": "Optional diverse lighting/angle portrait corpus.",
     },
     "fivek": {
-        "name": "MIT-Adobe FiveK (5,000 RAW/sRGB scene photographs)",
+        "name": "MIT-Adobe FiveK (5,000 scene photographs, optional)",
         "local_subdir": "fivek",
         "source_url": "https://data.csail.mit.edu/graphics/fivek/",
         "layout": "expert_c/*.jpg or processed RGB scenes",
-        "notes": "Recommended scene corpus for foliage/sky/architectural pairing.",
+        "notes": "Optional scene corpus for extra identity/distractor regularization.",
     },
 }
 
@@ -120,14 +111,8 @@ def cmd_verify(data_dir: Path) -> None:
     print("-" * 92)
     for k, spec in DATASETS.items():
         p = data_dir / spec["local_subdir"]
-        if k == "petal":
-            has_repo = (p / "repo").is_dir()
-            has_ckpt = (p / "ckpts" / "style_encoder.pt").is_file() and (p / "ckpts" / "lut_model.pt").is_file()
-            n = int(has_repo) + 2 * int(has_ckpt)
-            status = "OK" if (has_repo and has_ckpt) else ("PARTIAL" if has_repo else "MISSING")
-        else:
-            n = _count_images(p)
-            status = "OK" if n > 0 else "MISSING"
+        n = _count_images(p)
+        status = "OK" if n > 0 else "MISSING"
         print(f"{k:<14} {status:<10} {n:>8}  {p}")
 
 
@@ -150,8 +135,11 @@ def _download_tst2k(data_dir: Path, count: int) -> None:
         if len(parts) == 2 and parts[0].isdigit() and parts[1] in ("content.png", "reference.png", "gt.png"):
             groups[int(parts[0])].add(parts[1])
     complete_ids = sorted(i for i, roles in groups.items() if len(roles) == 3)
-    step = max(1, len(complete_ids) // max(1, count))
-    selected = complete_ids[::step][:count]
+    if count > 0 and count < len(complete_ids):
+        step = max(1, len(complete_ids) // count)
+        selected = complete_ids[::step][:count]
+    else:
+        selected = complete_ids
 
     tasks = [f"{fid:04d}/{role}" for fid in selected for role in ("content.png", "reference.png", "gt.png")]
     print(f"[tst2k] downloading {len(tasks)} files ({len(selected)} triplets) -> {out_dir}")
@@ -182,39 +170,42 @@ def _download_tst100k(data_dir: Path, train_contents: int, val_contents: int, tr
     out_dir.mkdir(parents=True, exist_ok=True)
     tst2k_dir = data_dir / DATASETS["tst2k"]["local_subdir"]
     if not (tst2k_dir / "manifest.json").is_file():
-        _download_tst2k(data_dir, 100)
+        _download_tst2k(data_dir, 200)
 
     tst2k = json.loads((tst2k_dir / "manifest.json").read_text(encoding="utf-8"))
     forbidden_shas = {it[k] for it in tst2k["items"] for k in ("content_sha256", "reference_sha256", "gt_sha256")}
 
     triplet_path = _download_hf_file("ToneStyle/TST100K", "triplet.json", out_dir)
     triplets = json.loads(Path(triplet_path).read_text(encoding="utf-8"))
-    by_content: dict[str, list[dict[str, str]]] = defaultdict(list)
-    for t in triplets:
-        by_content[str(t["content"])].append(t)
 
-    rng = random.Random(20261230)
-    candidates = sorted(c for c, lst in by_content.items() if len(lst) >= triplets_per_content)
-    rng.shuffle(candidates)
-    chosen = candidates[: train_contents + val_contents]
+    if train_contents <= 0:
+        files_to_fetch = sorted({t[k] for t in triplets for k in ("content", "reference", "gt")})
+        kept_groups = [triplets]
+    else:
+        by_content: dict[str, list[dict[str, str]]] = defaultdict(list)
+        for t in triplets:
+            by_content[str(t["content"])].append(t)
+        rng = random.Random(20261231)
+        candidates = sorted(c for c, lst in by_content.items() if len(lst) >= triplets_per_content)
+        rng.shuffle(candidates)
+        chosen = candidates[: train_contents + val_contents]
+        files_to_fetch_set: set[str] = set()
+        kept_groups = []
+        for c in chosen:
+            lst = list(by_content[c])
+            rng.shuffle(lst)
+            pick = lst[:triplets_per_content]
+            kept_groups.append(pick)
+            for t in pick:
+                files_to_fetch_set.update([t["content"], t["reference"], t["gt"]])
+        files_to_fetch = sorted(files_to_fetch_set)
 
-    files_to_fetch: set[str] = set()
-    kept_groups: list[list[dict[str, str]]] = []
-    for c in chosen:
-        lst = list(by_content[c])
-        rng.shuffle(lst)
-        pick = lst[:triplets_per_content]
-        kept_groups.append(pick)
-        for t in pick:
-            files_to_fetch.update([t["content"], t["reference"], t["gt"]])
-
-    print(f"[tst100k] downloading {len(files_to_fetch)} files for {len(kept_groups)} content groups -> {out_dir}")
+    print(f"[tst100k] downloading {len(files_to_fetch)} files -> {out_dir}")
     with ThreadPoolExecutor(max_workers=10) as pool:
-        futs = [pool.submit(_download_hf_file, "ToneStyle/TST100K", rp, out_dir) for rp in sorted(files_to_fetch)]
+        futs = [pool.submit(_download_hf_file, "ToneStyle/TST100K", rp, out_dir) for rp in files_to_fetch]
         for fut in as_completed(futs):
             fut.result()
 
-    # Save filtered triplet list excluding exact TST2K SHAs
     filtered = []
     for grp in kept_groups:
         for t in grp:
@@ -225,26 +216,12 @@ def _download_tst100k(data_dir: Path, train_contents: int, val_contents: int, tr
     print(f"[tst100k] saved {len(filtered)} clean triplets -> {out_dir / 'selected_triplets.json'}")
 
 
-def _setup_petal(data_dir: Path) -> None:
-    petal_dir = data_dir / DATASETS["petal"]["local_subdir"]
-    repo_dir = petal_dir / "repo"
-    ckpts_dir = petal_dir / "ckpts"
-    ckpts_dir.mkdir(parents=True, exist_ok=True)
-    if not repo_dir.is_dir():
-        print(f"[petal] cloning https://github.com/jiacongfang/PETAL.git -> {repo_dir}")
-        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/jiacongfang/PETAL.git", str(repo_dir)], check=True)
-    print(f"[petal] repo ready at {repo_dir}")
-    print(f"  Place `style_encoder.pt` & `lut_model.pt` from PETAL release into: {ckpts_dir}")
-
-
 def cmd_download(args: argparse.Namespace) -> None:
     data_dir = Path(args.data_dir)
     if args.dataset == "tst2k":
         _download_tst2k(data_dir, args.tst2k_count)
     elif args.dataset == "tst100k":
         _download_tst100k(data_dir, args.train_contents, args.val_contents, args.triplets_per_content)
-    elif args.dataset == "petal":
-        _setup_petal(data_dir)
     else:
         spec = DATASETS[args.dataset]
         dst = data_dir / spec["local_subdir"]
@@ -259,12 +236,12 @@ def cmd_download(args: argparse.Namespace) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--list", action="store_true", help="List supported datasets and official URLs")
-    ap.add_argument("--verify", action="store_true", help="Verify local datasets and PETAL checkpoints under --data-dir")
+    ap.add_argument("--verify", action="store_true", help="Verify local datasets under --data-dir")
     ap.add_argument("--dataset", choices=tuple(DATASETS.keys()), help="Download or prepare target directory for a dataset")
     ap.add_argument("--data-dir", default="./data")
-    ap.add_argument("--tst2k-count", type=int, default=100)
-    ap.add_argument("--train-contents", type=int, default=1200)
-    ap.add_argument("--val-contents", type=int, default=100)
+    ap.add_argument("--tst2k-count", type=int, default=200)
+    ap.add_argument("--train-contents", type=int, default=0, help="0 = full 100K triplets; >0 = content-group subset")
+    ap.add_argument("--val-contents", type=int, default=200)
     ap.add_argument("--triplets-per-content", type=int, default=2)
     args = ap.parse_args()
 
