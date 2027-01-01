@@ -32,9 +32,9 @@ python ai_color_match/scripts/infer.py \
   --source ./source.jpg --reference ./reference.jpg --out-dir ./outputs
 
 # 3. AI 面部流畅推理与测速
-python face_fluency/scripts/benchmark.py --model face_fluency/weights/face_fluency_flow.onnx
+python face_fluency/scripts/benchmark.py --model face_fluency/weights/face_fluency_flow_20270102.onnx
 python face_fluency/scripts/infer.py \
-  --model face_fluency/weights/face_fluency_flow.onnx \
+  --model face_fluency/weights/face_fluency_flow_20270102.onnx \
   --image ./portrait.jpg --landmarks-npy ./portrait_lm194.npy --strength 1.0 --out-dir ./outputs
 ```
 

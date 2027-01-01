@@ -32,11 +32,11 @@ pip install -e .
 
 # 1. ONNX 算子体检、零掩码不变量、雅可比防折叠与 CPU 6 线程测速
 python face_fluency/scripts/benchmark.py \
-  --model face_fluency/weights/face_fluency_flow.onnx
+  --model face_fluency/weights/face_fluency_flow_20270102.onnx
 
 # 2. 4K/8K 原图面部流畅推理（alpha 支持 [0.0, 1.5] 连续调节）
 python face_fluency/scripts/infer.py \
-  --model face_fluency/weights/face_fluency_flow.onnx \
+  --model face_fluency/weights/face_fluency_flow_20270102.onnx \
   --image ./portrait.jpg \
   --landmarks-npy ./portrait_lm194.npy \
   --strength 1.0 \

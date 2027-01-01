@@ -107,7 +107,7 @@ def apply_face_fluency_fullres(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--model", type=Path, default=REPO_ROOT / "face_fluency/weights/face_fluency_flow.onnx")
+    ap.add_argument("--model", type=Path, default=REPO_ROOT / "face_fluency/weights/face_fluency_flow_20270102.onnx")
     ap.add_argument("--template", type=Path, default=REPO_ROOT / "face_fluency/weights/face_fluency_flow.template.bin")
     ap.add_argument("--face-parser", type=Path, default=None, help="Optional 26-class face_parser.onnx for foreground masking")
     ap.add_argument("--image", type=Path, required=True, help="Input portrait image (any resolution, 4K/8K supported)")

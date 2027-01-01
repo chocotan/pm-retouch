@@ -33,7 +33,7 @@ def main() -> int:
     ap.add_argument(
         "--model",
         type=Path,
-        default=REPO_ROOT / "face_fluency/weights/face_fluency_flow.onnx",
+        default=REPO_ROOT / "face_fluency/weights/face_fluency_flow_20270102.onnx",
     )
     ap.add_argument("--threads", type=int, default=6)
     ap.add_argument("--runs", type=int, default=20)
