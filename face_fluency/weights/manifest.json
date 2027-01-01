@@ -1,0 +1,35 @@
+{
+  "model_id": "face_fluency_route_a_v5",
+  "arch_version": "ContourFlowUNet/v5 (CoordConv Pre-Act ResUNet + LiteSASA, support_dilate_k=5)",
+  "contract_version": "face-fluency-flow-512-v1",
+  "onnx_file": "face_fluency_flow.onnx",
+  "template_file": "face_fluency_flow.template.bin",
+  "template_sha256": "b35c16b1bc6a6555553f6c59e24796d38700f81054f235de8970c299bd4a7d49",
+  "onnx_bytes": 10275247,
+  "onnx_sha256": "215bd354eab754eb90d348f44c5ed576d41abcb0ee5849c0653536d961e9c409",
+  "hf_url": "https://huggingface.co/chocotan2026/pixelmaster/resolve/main/models/custom/face_fluency_flow.onnx",
+  "hf_revision": "a46f1f27cb6ef6bbdbb2a79ce126fc9a52b524a1",
+  "params": 2035796,
+  "erf_count": 0,
+  "bn_count": 0,
+  "in_count": 0,
+  "gn_count": 0,
+  "ort_parity_max": 1.83936208486557e-08,
+  "cpu_6t_p50_ms": 8.91,
+  "cpu_6t_p95_ms": 10.58,
+  "invariants": {
+    "zero_mask_max_px512": 0.0,
+    "fold_px_alpha10": 0,
+    "fold_px_alpha15": 0,
+    "min_det_j_alpha10": 0.5879,
+    "min_det_j_alpha15": 0.4198,
+    "protected_organ_max_harm_u8": 0.0
+  },
+  "training": {
+    "teacher_free": true,
+    "commercial_teacher_used": false,
+    "non_commercial_3dmm_used": false,
+    "datasets": ["FFHQ", "PPR10K", "CelebAMask-HQ", "EasyPortrait"],
+    "method": "OpenCV solvePnP 3D pose + Hu (ESWA 2021) local similarity-anchored kNN Mean-Shift + Tang (ACM MM 2021) 128x128 minimal-bending SPD grid + single-pass unidirectional inverse deformation"
+  }
+}

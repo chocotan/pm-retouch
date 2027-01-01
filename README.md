@@ -10,6 +10,7 @@
 |---|---|---:|---|---|
 | **法令纹 (Nasolabial Folds)** | [`nasolabial_folds/`](nasolabial_folds/) | `11.21 MB` | 3D 物理光照分离迁移，保留毛孔胡茬纹理 | [算法白皮书](nasolabial_folds/docs/algorithm.md) |
 | **AI 空间追色 (AI Color Match)** | [`ai_color_match/`](ai_color_match/) | `16.00 MB` | 纯 Lightroom 反对称空间语义追色（`17³ LUT + 双边网格`） | [算法白皮书](ai_color_match/docs/algorithm.md) |
+| **AI 面部流畅 (Face Fluency)** | [`face_fluency/`](face_fluency/) | `9.80 MB` | 100% 无教师路线 A（`solvePnP` + Hu 局部流形 + Tang 最小弯曲光流） | [算法白皮书](face_fluency/docs/algorithm.md) |
 
 ---
 
@@ -29,11 +30,18 @@ python nasolabial_folds/scripts/infer.py \
 python ai_color_match/scripts/infer.py \
   --model ai_color_match/weights/ai_color_match.onnx \
   --source ./source.jpg --reference ./reference.jpg --out-dir ./outputs
+
+# 3. AI 面部流畅推理与测速
+python face_fluency/scripts/benchmark.py --model face_fluency/weights/face_fluency_flow.onnx
+python face_fluency/scripts/infer.py \
+  --model face_fluency/weights/face_fluency_flow.onnx \
+  --image ./portrait.jpg --landmarks-npy ./portrait_lm194.npy --strength 1.0 --out-dir ./outputs
 ```
 
 完整数据集获取、索引构建与从零训练说明见：
 - [`nasolabial_folds/README.md`](nasolabial_folds/README.md)
 - [`ai_color_match/README.md`](ai_color_match/README.md)
+- [`face_fluency/README.md`](face_fluency/README.md)
 
 ---
 

@@ -7,6 +7,7 @@ requires-python = ">=3.10"
 license = { text = "GPL-3.0-only" }
 dependencies = [
     "numpy>=1.24",
+    "scipy>=1.10",
     "opencv-python>=4.8",
     "pillow>=10.0",
     "torch>=2.2",
@@ -22,4 +23,4 @@ dependencies = [
 landmarks = ["mediapipe>=0.10.14"]
 
 [tool.setuptools.packages.find]
-include = ["nasolabial_folds*", "ai_color_match*"]
+include = ["nasolabial_folds*", "ai_color_match*", "face_fluency*"]
